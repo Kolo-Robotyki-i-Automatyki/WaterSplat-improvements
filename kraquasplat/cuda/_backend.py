@@ -53,7 +53,7 @@ sources = list(glob.glob(os.path.join(PATH, "csrc/*.cu"))) + list(
 
 try:
     # try to import the compiled module (via setup.py)
-    from water_splatting import csrc as _C
+    from kraquasplat import csrc as _C
 except ImportError:
     # if failed, try with JIT compilation
     if cuda_toolkit_available():
@@ -82,7 +82,7 @@ except ImportError:
             # if the build directory exists with a lock file in it.
             shutil.rmtree(build_dir)
             with Console().status(
-                "[bold yellow]water_splatting: Setting up CUDA (This may take a few minutes the first time)",
+                "[bold yellow]kraquasplat: Setting up CUDA (This may take a few minutes the first time)",
                 spinner="bouncingBall",
             ):
                 _C = load(
@@ -94,7 +94,7 @@ except ImportError:
                 )
     else:
         Console().print(
-            "[yellow]water_splatting: No CUDA toolkit found. water_splatting will be disabled.[/yellow]"
+            "[yellow]kraquasplat: No CUDA toolkit found. kraquasplat will be disabled.[/yellow]"
         )
 
 

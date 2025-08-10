@@ -26,10 +26,10 @@ from typing import Dict, List, Optional, Tuple, Type, Union
 import numpy as np
 import torch
 import torch.nn as nn
-from water_splatting._torch_impl import quat_to_rotmat
-from water_splatting.project_gaussians import project_gaussians
-from water_splatting.rasterize import rasterize_gaussians
-from water_splatting.sh import num_sh_bases, spherical_harmonics
+from kraquasplat._torch_impl import quat_to_rotmat
+from kraquasplat.project_gaussians import project_gaussians
+from kraquasplat.rasterize import rasterize_gaussians
+from kraquasplat.sh import num_sh_bases, spherical_harmonics
 from pytorch_msssim import SSIM
 from torch.nn import Parameter
 from typing_extensions import Literal
