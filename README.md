@@ -41,8 +41,8 @@ Our method is based on [nerfstudio](https://docs.nerf.studio/index.html).
 
 ### Create environment
 ```bash
-conda create --name water_splatting -y python=3.8
-conda activate water_splatting
+conda create --name kraquasplat -y python=3.8
+conda activate kraquasplat
 python -m pip install --upgrade pip
 ```
 

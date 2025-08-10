@@ -82,10 +82,10 @@ def SH2RGB(sh):
 
 
 @dataclass
-class WaterSplattingModelConfig(ModelConfig):
+class KraquasplatModelConfig(ModelConfig):
     """Water Splatting Model Config"""
 
-    _target: Type = field(default_factory=lambda: WaterSplattingModel)
+    _target: Type = field(default_factory=lambda: KraquasplatModel)
     num_steps: int = 15000
     """Number of steps to train the model"""
     warmup_length: int = 500
@@ -166,13 +166,13 @@ class WaterSplattingModelConfig(ModelConfig):
     """Type of MLP to use for medium MLP."""
 
 
-class WaterSplattingModel(Model):
+class KraquasplatModel(Model):
     """
     Args:
         config: Water Splatting configuration to instantiate model
     """
 
-    config: WaterSplattingModelConfig
+    config: KraquasplatModelConfig
 
     def __init__(
         self,
