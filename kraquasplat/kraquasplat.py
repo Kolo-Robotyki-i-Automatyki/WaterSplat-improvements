@@ -26,10 +26,10 @@ from typing import Dict, List, Optional, Tuple, Type, Union
 import numpy as np
 import torch
 import torch.nn as nn
-from water_splatting._torch_impl import quat_to_rotmat
-from water_splatting.project_gaussians import project_gaussians
-from water_splatting.rasterize import rasterize_gaussians
-from water_splatting.sh import num_sh_bases, spherical_harmonics
+from kraquasplat._torch_impl import quat_to_rotmat
+from kraquasplat.project_gaussians import project_gaussians
+from kraquasplat.rasterize import rasterize_gaussians
+from kraquasplat.sh import num_sh_bases, spherical_harmonics
 from pytorch_msssim import SSIM
 from torch.nn import Parameter
 from typing_extensions import Literal
@@ -82,10 +82,10 @@ def SH2RGB(sh):
 
 
 @dataclass
-class WaterSplattingModelConfig(ModelConfig):
+class KraquasplatModelConfig(ModelConfig):
     """Water Splatting Model Config"""
 
-    _target: Type = field(default_factory=lambda: WaterSplattingModel)
+    _target: Type = field(default_factory=lambda: KraquasplatModel)
     num_steps: int = 15000
     """Number of steps to train the model"""
     warmup_length: int = 500
@@ -166,13 +166,13 @@ class WaterSplattingModelConfig(ModelConfig):
     """Type of MLP to use for medium MLP."""
 
 
-class WaterSplattingModel(Model):
+class KraquasplatModel(Model):
     """
     Args:
         config: Water Splatting configuration to instantiate model
     """
 
-    config: WaterSplattingModelConfig
+    config: KraquasplatModelConfig
 
     def __init__(
         self,

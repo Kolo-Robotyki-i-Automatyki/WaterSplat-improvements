@@ -3,7 +3,7 @@ import torch
 from .project_gaussians import project_gaussians
 from .rasterize import rasterize_gaussians
 from ._torch_impl import project_gaussians_forward, rasterize_gaussians_forward
-from .water_splatting import WaterSplattingModel
+from .kraquasplat import KraquasplatModel
 from .utils import (
     map_gaussian_to_intersects,
     bin_and_sort_gaussians,
@@ -23,7 +23,7 @@ __all__ = [
     "spherical_harmonics",
     "project_gaussians_forward",
     "rasterize_gaussians_forward",
-    "WaterSplattingModel",
+    "KraquasplatModel",
     # utils
     "bin_and_sort_gaussians",
     "compute_cumulative_intersects",

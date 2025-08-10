@@ -7,7 +7,7 @@ import sys
 from setuptools import find_packages, setup
 
 __version__ = None
-exec(open("water_splatting/version.py", "r").read())
+exec(open("kraquasplat/version.py", "r").read())
 
 BUILD_NO_CUDA = os.getenv("BUILD_NO_CUDA", "0") == "1"
 WITH_SYMBOLS = os.getenv("WITH_SYMBOLS", "0") == "1"
@@ -25,7 +25,7 @@ def get_extensions():
     from torch.__config__ import parallel_info
     from torch.utils.cpp_extension import CUDAExtension
 
-    extensions_dir = osp.join("water_splatting", "cuda", "csrc")
+    extensions_dir = osp.join("kraquasplat", "cuda", "csrc")
     sources = glob.glob(osp.join(extensions_dir, "*.cu")) + glob.glob(
         osp.join(extensions_dir, "*.cpp")
     )
@@ -79,7 +79,7 @@ def get_extensions():
         extra_compile_args["nvcc"] += ["-DWIN32_LEAN_AND_MEAN"]
 
     extension = CUDAExtension(
-        f"water_splatting.csrc",
+        f"kraquasplat.csrc",
         sources,
         include_dirs=[osp.join(extensions_dir, "third_party", "glm")],
         define_macros=define_macros,
@@ -92,7 +92,7 @@ def get_extensions():
 
 
 setup(
-    name="water_splatting",
+    name="kraquasplat",
     version=__version__,
     description="Python package for combining 3DGS with volume rendering to enable water/fog modeling",
     keywords="3dgs, neural scene reconstruction, cuda, volume rendering",
