@@ -6,13 +6,13 @@ from nerfstudio.data.dataparsers.nerfstudio_dataparser import NerfstudioDataPars
 from nerfstudio.engine.schedulers import ExponentialDecaySchedulerConfig
 from nerfstudio.engine.optimizers import AdamOptimizerConfig
 from nerfstudio.configs.base_config import ViewerConfig
-from water_splatting.water_splatting import WaterSplattingModelConfig
+from kraquasplat.kraquasplat import KraquasplatModelConfig
 
 NUM_STEPS = 15000
 # Base method configuration
-water_splatting_method = MethodSpecification(
+kraquasplat_method = MethodSpecification(
     config=TrainerConfig(
-        method_name="water-splatting",
+        method_name="kraquasplat",
         steps_per_eval_image=1000,
         steps_per_eval_batch=0,
         steps_per_save=2000,
@@ -23,7 +23,7 @@ water_splatting_method = MethodSpecification(
             datamanager=FullImageDatamanagerConfig(
                 dataparser=NerfstudioDataParserConfig(load_3D_points=True),
             ),
-            model=WaterSplattingModelConfig(
+            model=KraquasplatModelConfig(
                 num_steps=NUM_STEPS,
                 main_loss="reg_l1",
                 ssim_loss="reg_ssim",
@@ -95,9 +95,9 @@ water_splatting_method = MethodSpecification(
     description="Water-Splatting for underwater scenes.",
 )
 
-water_splatting_method_big = MethodSpecification(
+kraquasplat_method_big = MethodSpecification(
     config=TrainerConfig(
-        method_name="water-splatting-big",
+        method_name="kraquasplat-big",
         steps_per_eval_image=100,
         steps_per_eval_batch=0,
         steps_per_save=2000,
@@ -108,7 +108,7 @@ water_splatting_method_big = MethodSpecification(
             datamanager=FullImageDatamanagerConfig(
                 dataparser=NerfstudioDataParserConfig(load_3D_points=True),
             ),
-            model=WaterSplattingModelConfig(
+            model=KraquasplatModelConfig(
                 num_steps=NUM_STEPS,
                 continue_cull_post_densification=False,
             ),

@@ -1,3 +1,3 @@
-[submodule "water_splatting/cuda/csrc/third_party/glm"]
-	path = water_splatting/cuda/csrc/third_party/glm
+[submodule "kraquasplat/cuda/csrc/third_party/glm"]
+	path = kraquasplat/cuda/csrc/third_party/glm
 	url = https://github.com/g-truc/glm.git
