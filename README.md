@@ -84,8 +84,7 @@ colmap image_undistorter \
 ## Training
 To start the training on the undistorted SeaThru-NeRF dataset, run the following commands:
 ```bash
-cd /your_path_to_repo/water-splatting
-ns-train water-splatting --vis viewer+wandb colmap --downscale-factor 1 --colmap-path sparse --data /your_path_to_dataset/undistorted_seathrunerf_dataset/IUI3-RedSea --images-path images
+ns-train kraquasplat-big --vis viewer colmap --downscale-factor 1 --colmap-path sparse --data ~/undistorted_seathrunerf_dataset/IUI3-RedSea/ --images-path images --
 ```
 
 Or, to start the training on the original [SeaThru-NeRF](https://sea-thru-nerf.github.io/) dataset, run the following commands:
