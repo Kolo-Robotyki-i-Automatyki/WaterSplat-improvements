@@ -165,6 +165,13 @@ class KraquasplatModelConfig(ModelConfig):
     mlp_type: Literal["tcnn", "torch"] = "tcnn"
     """Type of MLP to use for medium MLP."""
 
+    """Densification parameter for the detail-rich region of an image"""
+    d_high: float = 3.0 
+    """Densification parameter for the detail-poor region of an image"""
+    d_low: float = 1.0
+    """threshold for the detail-rich region of an image"""
+    complexity_threshold: float = 0.5
+
 
 class KraquasplatModel(Model):
     """
