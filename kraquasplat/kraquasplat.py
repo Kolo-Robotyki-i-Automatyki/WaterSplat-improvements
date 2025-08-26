@@ -254,6 +254,7 @@ class KraquasplatModel(Model):
             features_rest = torch.nn.Parameter(torch.zeros((num_points, dim_sh - 1, 3)))
 
         opacities = torch.nn.Parameter(torch.logit(0.1 * torch.ones(num_points, 1)))
+        is_in_complex_region = torch.ones_like(opacities, dtype=torch.bool)
         self.gauss_params = torch.nn.ParameterDict(
             {
                 "means": means,
@@ -262,6 +263,7 @@ class KraquasplatModel(Model):
                 "features_dc": features_dc,
                 "features_rest": features_rest,
                 "opacities": opacities,
+                "is_in_complex_region": is_in_complex_region,
             }
         )
 
@@ -485,8 +487,8 @@ class KraquasplatModel(Model):
                 avg_grad_norm = (self.xys_grad_norm / self.vis_counts) * 0.5 * max(self.last_size[0], self.last_size[1])
 
                 high_grads = (avg_grad_norm > self.config.densify_grad_thresh).squeeze()
-
-                splits = (self.scales.exp().max(dim=-1).values > self.config.densify_size_thresh).squeeze()
+                # added complexity
+                splits = (self.scales.exp().max(dim=-1).values > self.config.densify_size_thresh * (self.gauss_params["is_high_complexity"] * (self.d_high - self.d_low) + self.d_low)).squeeze()
                 if self.step < self.config.stop_screen_size_at:
                     splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
                 splits &= high_grads
@@ -494,7 +496,7 @@ class KraquasplatModel(Model):
                 nsamps = self.config.n_split_samples
                 split_params = self.split_gaussians(splits, nsamps)
 
-                dups = (self.scales.exp().max(dim=-1).values <= self.config.densify_size_thresh).squeeze()
+                dups = (self.scales.exp().max(dim=-1).values <= self.config.densify_size_thresh * (self.gauss_params["is_high_complexity"] * (self.d_high - self.d_low) + self.d_low)).squeeze()
                 dups &= high_grads
 
                 dup_params = self.dup_gaussians(dups)
@@ -969,6 +971,20 @@ class KraquasplatModel(Model):
         """
         gt_img = self.composite_with_background(self.get_gt_img(batch["image"]), outputs["background"])
         pred_img = outputs["pred_image"]
+        
+        # Marking the high-complexity regions
+        complexity_map = batch["complexity_map"]
+        assert complexity_map.shape[0] == gt_img.shape[0] and complexity_map.shape[1] == gt_img.shape[1]
+        
+        for i in len(self.gauss_params["means"]):
+            # If the projection is outside of the image, assume it is not in the complex region
+            if xys[i][0] < 0 or xys[i][0] >=  gt_img.shape[0] or xys[i][1] < 0 or xys[i][1] >=  gt_img.shape[1]:
+                self.gauss_params["is_high_complexity"] = False
+            elif complexity_map[xys[i][0]][xys[i][1]] > self.config.complexity_thresh:
+                self.gauss_params["is_high_complexity"] = True
+            else:
+                self.gauss_params["is_high_complexity"] = False
+
 
         # Set masked part of both ground-truth and rendered image to black.
         # This is a little bit sketchy for the SSIM loss.
