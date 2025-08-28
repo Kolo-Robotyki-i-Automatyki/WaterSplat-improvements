@@ -138,7 +138,7 @@ class KraquasplatModelConfig(ModelConfig):
     "Size of the cube to initialize random gaussians within"
     ssim_lambda: float = 0.2
     """weight of ssim loss"""
-    lpips_alpha: float = 0.2
+    lpips_lambda: float = 0.05
     """weight of lpips loss"""
     main_loss: Literal["l1", "reg_l1", "reg_l2"] = "reg_l1"
     """main loss to use"""
@@ -955,7 +955,7 @@ class KraquasplatModel(Model):
         return metrics_dict
 
     def get_loss_dict(self, outputs, batch, metrics_dict=None) -> Dict[str, torch.Tensor]:
-        """Computes and returns the underwater combined loss dict.
+        """Computes and returns the losses dict.
 
         Args:
             outputs: the output to compute loss dict to
@@ -966,42 +966,31 @@ class KraquasplatModel(Model):
         pred_img = outputs["pred_image"]
 
         # Set masked part of both ground-truth and rendered image to black.
+        # This is a little bit sketchy for the SSIM loss.
         if "mask" in batch:
-            mask = self._downscale_if_required(batch["mask"]).to(self.device)
+            # batch["mask"] : [H, W, 1]
+            mask = self._downscale_if_required(batch["mask"])
+            mask = mask.to(self.device)
             assert mask.shape[:2] == gt_img.shape[:2] == pred_img.shape[:2]
             gt_img = gt_img * mask
             pred_img = pred_img * mask
 
-        eps = 1e-3  # small constant to avoid division by zero
+        recon_loss = torch.abs((gt_img - pred_img) / (pred_img.detach() + 1e-3)).mean()
+        simloss = 1 - self.ssim((gt_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...], (pred_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...])
+        
+        main_loss = (1 - self.config.ssim_lambda) * recon_loss + self.config.ssim_lambda * simloss
 
-        # --- 1. Regularized L1 Loss ---
-        reg_l1_loss = torch.abs((gt_img - pred_img) / (gt_img.detach() + eps)).mean()
+        if self.step >= self.config.warmup_length:
+            gt_img_clamped = torch.clamp(gt_img, 0.0, 1.0)
+            pred_img_clamped = torch.clamp(pred_img, 0.0, 1.0)
+            lpips_loss = self.lpips(gt_img_clamped.permute(2, 0, 1)[None, ...], pred_img_clamped.permute(2, 0, 1)[None, ...]).mean()
+            main_loss = main_loss + self.config.lpips_lambda * lpips_loss
 
-        # --- 2. Regularized SSIM Loss ---
-        reg_ssim_loss = 1 - self.ssim(
-            (gt_img / (gt_img.detach() + eps)).permute(2, 0, 1)[None, ...],
-            (pred_img / (pred_img.detach() + eps)).permute(2, 0, 1)[None, ...]
-        )
-
-        # --- 3. LPIPS Perceptual Loss ---
-        # Assumes you have LPIPS model initialized as self.lpips_fn
-        gt_img_clamped = torch.clamp(gt_img, 0.0, 1.0)
-        pred_img_clamped = torch.clamp(pred_img, 0.0, 1.0)
-        lpips_loss = self.lpips(gt_img_clamped.permute(2, 0, 1)[None, ...], pred_img_clamped.permute(2, 0, 1)[None, ...]).mean()
-
-        # --- 4. Combined Loss ---
-        λ = self.config.ssim_lambda   # controls balance between color and structure
-        α = self.config.lpips_alpha   # controls contribution of perceptual loss
-
-        combined_loss = (1 - λ) * reg_l1_loss + λ * reg_ssim_loss + α * lpips_loss
 
         return {
-            "main_loss": combined_loss,
-            "reg_l1_loss": reg_l1_loss,
-            "reg_ssim_loss": reg_ssim_loss,
-            "lpips_loss": lpips_loss
+            "main_loss": main_loss,
         }
-
+    
     @torch.no_grad()
     def get_outputs_for_camera(self, camera: Cameras, obb_box: Optional[OrientedBox] = None) -> Dict[str, torch.Tensor]:
         """Takes in a camera, generates the raybundle, and computes the output of the model.
