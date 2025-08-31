@@ -182,50 +182,47 @@ def bin_and_sort_gaussians(
     tile_bins = get_tile_bin_edges(num_intersects, isect_ids_sorted, tile_bounds)
     return isect_ids, gaussian_ids, isect_ids_sorted, gaussian_ids_sorted, tile_bins
 
-def compute_image_complexity_map(image: Tensor) -> Tensor:
+def compute_image_complexity_map(image: torch.Tensor) -> torch.Tensor:
     """
-    Computes the complexity map C(x, y) of an image using the Sobel operator.
-    The complexity is defined as the normalized gradient magnitude at each pixel.
-
-    Args:
-        image (torch.Tensor): Input image tensor of shape (H, W) or (C, H, W) or (H, W, C).
-                              Should be of type float32, range [0, 1].
-
-    Returns:
-        torch.Tensor: Normalized complexity map of shape (H, W), dtype float32, range [0, 1].
+    image: (H, W), (C, H, W), or (H, W, C), float in [0,1]
+    returns: (H, W), float in [0,1]
     """
-    # Accepts grayscale or color images
+    if image.dtype in (torch.uint8, torch.int16, torch.int32):
+        image = image.float() / 255.0
+
     if image.dim() == 2:
-        img = image.unsqueeze(0)  # (1, H, W)
+        img = image.unsqueeze(0).unsqueeze(0)          # (1,1,H,W)
     elif image.dim() == 3:
-        if image.shape[0] in (1, 3):  # (C, H, W)
-            img = image
-        elif image.shape[-1] in (1, 3):  # (H, W, C)
-            img = image.permute(2, 0, 1)
+        if image.shape[0] in (1, 3):                   # (C,H,W)
+            C, H, W = image.shape
+            if C == 3:
+                g = 0.2989 * image[0] + 0.5870 * image[1] + 0.1140 * image[2]
+            else:
+                g = image[0]
+            img = g.unsqueeze(0).unsqueeze(0)          # (1,1,H,W)
+        elif image.shape[-1] in (1, 3):                # (H,W,C)
+            H, W, C = image.shape
+            if C == 3:
+                g = 0.2989 * image[...,0] + 0.5870 * image[...,1] + 0.1140 * image[...,2]
+            else:
+                g = image[...,0]
+            img = g.unsqueeze(0).unsqueeze(0)
         else:
             raise ValueError("Ambiguous image shape")
     else:
         raise ValueError("Invalid image shape")
 
-    # Convert to grayscale if needed
-    if img.shape[0] == 3:
-        img = 0.2989 * img[0] + 0.5870 * img[1] + 0.1140 * img[2]
-        img = img.unsqueeze(0)
-    elif img.shape[0] == 1:
-        pass
-    else:
-        raise ValueError("Image input must have 1 or 3 channels")
+    # (optional) light denoise
+    # img = F.gaussian_blur(img, kernel_size=5, sigma=1.0)
 
-    # Add batch dimension
-    img = img.unsqueeze(0)  # (1, 1, H, W)
-    # Sobel kernels
-    sobel_x = torch.tensor([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]], dtype=img.dtype, device=img.device).view(1, 1, 3, 3)
-    sobel_y = torch.tensor([[-1, -2, -1], [0, 0, 0], [1, 2, 1]], dtype=img.dtype, device=img.device).view(1, 1, 3, 3)
+    sobel_x = torch.tensor([[-1,0,1],[-2,0,2],[-1,0,1]], dtype=img.dtype, device=img.device).view(1,1,3,3)
+    sobel_y = torch.tensor([[-1,-2,-1],[0,0,0],[1,2,1]], dtype=img.dtype, device=img.device).view(1,1,3,3)
 
     grad_x = F.conv2d(img, sobel_x, padding=1)
     grad_y = F.conv2d(img, sobel_y, padding=1)
-    grad_mag = torch.sqrt(grad_x ** 2 + grad_y ** 2).squeeze(0).squeeze(0)  # (H, W)
+    grad_mag = torch.sqrt(grad_x.pow(2) + grad_y.pow(2)).squeeze(0).squeeze(0)   # (H,W)
 
-    # Normalize to [0, 1] for complexity map
-    complexity_map = (grad_mag - grad_mag.min()) / (grad_mag.max() - grad_mag.min() + 1e-8)
+    mn, mx = grad_mag.min(), grad_mag.max()
+    complexity_map = (grad_mag - mn) / (mx - mn + 1e-8)
     return complexity_map
+
