@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Tuple, Type, Literal, Union, Optional
+from typing import Dict, Tuple, Type, Literal, Union, Optional, List
 
 import numpy as np
 import torch
@@ -16,10 +16,11 @@ from nerfstudio.configs.dataparser_configs import AnnotatedDataParserUnion
 from nerfstudio.data.dataparsers.nerfstudio_dataparser import NerfstudioDataParserConfig
 from nerfstudio.cameras.cameras import Cameras
 
+from kraquasplat.utils import compute_image_complexity_map
 
-# Map our internal "train"/"eval" to on-disk folder names.
-# Adjust if your datasets use "test" instead of "val".
+
 def _split_dirname(split: Literal["train", "eval"]) -> str:
+    # Map our internal split tag to on-disk folder name
     return "train" if split == "train" else "val"
 
 
@@ -28,19 +29,25 @@ class KraquasplatDatamanagerConfig(FullImageDataManagerConfig):
     _target: Type = field(default_factory=lambda: KraquasplatDatamanager)
     dataparser: AnnotatedDataParserUnion = field(default_factory=NerfstudioDataParserConfig)
 
-    # Where the precomputed maps live (expected layout: <root>/<split>/<index>.<ext>)
+    # Precomputed maps (expected layout: <root>/<split>/<index>.<ext>)
     complexity_map_path: Optional[Path] = None
-    complexity_map_ext: str = ".npy"  # e.g., ".npy" or ".pt"
+    complexity_map_ext: str = ".npy"  # ".npy" or ".pt"
     use_complexity_maps: bool = True
 
-    # dtype/precision for maps once attached to the batch
+    # Compute/cache policy
+    compute_if_missing: bool = True     # auto-compute before training if files are missing
+    overwrite_existing: bool = False    # force recompute even if file exists
+
+    # dtype/precision once attached to the batch
     map_dtype: Literal["float32", "float16"] = "float32"
 
 
 class KraquasplatDatamanager(FullImageDatamanager):
     """
     Full-image datamanager that (optionally) attaches a precomputed complexity map
-    to each batch as data['complexity_map'] with shape [H, W], dtype float{16,32}.
+    to each batch as data['complexity_map'] with shape [H, W], float{16,32}.
+    If maps are missing on disk and `compute_if_missing=True`, they are computed
+    once at init time from the dataset images and saved to disk.
     """
     config: KraquasplatDatamanagerConfig
 
@@ -60,7 +67,46 @@ class KraquasplatDatamanager(FullImageDatamanager):
         self._map_cache_train: Dict[int, torch.Tensor] = {}
         self._map_cache_eval: Dict[int, torch.Tensor] = {}
 
-    # -------- internals: load & align precomputed maps --------
+        # ---- PRECOMPUTE STEP ----
+        if (
+            self.config.use_complexity_maps
+            and self.config.complexity_map_path is not None
+            and self.config.compute_if_missing
+        ):
+            # Ensure maps exist for both splits we may use in this run.
+            # This reads original dataset images from the dataset's dataparser outputs.
+            self._ensure_complexity_cache("train")
+            self._ensure_complexity_cache("eval")
+
+    # ----------- PRECOMPUTE / CACHE HELPERS -----------
+
+    def _dataset_and_paths_for_split(self, split: Literal["train", "eval"]):
+        """Return (dataset, list_of_image_paths) for the given split."""
+        if split == "train":
+            dataset = self.train_dataset
+        else:
+            dataset = self.eval_dataset
+
+        # Nerfstudio's FullImageDataset keeps a reference to dataparser outputs
+        # with paths in `image_filenames`. If that ever changes, fall back to dataset[i]['image_path'].
+        image_paths: Optional[List[Path]] = None
+        if hasattr(dataset, "_dataparser_outputs"):
+            dpo = dataset._dataparser_outputs
+            if hasattr(dpo, "image_filenames") and dpo.image_filenames is not None:
+                image_paths = [Path(p) for p in dpo.image_filenames]
+        if image_paths is None:
+            # Fallback: enumerate and read 'image_path' from samples (slower)
+            image_paths = []
+            for i in range(len(dataset)):
+                sample = dataset[i]
+                p = sample.get("image_path", None)
+                if p is None:
+                    # Last resort: skip precompute; runtime will still attach when available
+                    image_paths = []
+                    break
+                image_paths.append(Path(p))
+        return dataset, image_paths
+
     def _map_path_for_index(self, split: Literal["train", "eval"], idx: int) -> Optional[Path]:
         """Resolve <root>/<split>/<idx>.<ext> if configured."""
         root = self.config.complexity_map_path
@@ -68,6 +114,55 @@ class KraquasplatDatamanager(FullImageDatamanager):
             return None
         split_dir = _split_dirname(split)
         return (root / split_dir / f"{idx}{self.config.complexity_map_ext}").resolve()
+
+    @torch.no_grad()
+    def _ensure_complexity_cache(self, split: Literal["train", "eval"]) -> None:
+        """
+        Compute & save complexity maps for images that are missing (or all, if overwrite).
+        Images are loaded from the dataset's original file paths; maps are stored on CPU as .npy or .pt.
+        """
+        dataset, img_paths = self._dataset_and_paths_for_split(split)
+        if not img_paths:
+            return  # cannot precompute—will rely on runtime attachment if files appear later
+
+        root = self.config.complexity_map_path
+        assert root is not None
+        out_dir = root / _split_dirname(split)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        # Simple progress print
+        print(f"[KraquasplatDatamanager] Precomputing complexity maps for '{split}' ({len(img_paths)} images).")
+
+        for idx, img_path in enumerate(img_paths):
+            out_path = self._map_path_for_index(split, idx)
+            if out_path is None:
+                continue
+
+            if out_path.exists() and not self.config.overwrite_existing:
+                continue
+
+            # Load image as float in [0,1] on CPU without altering geometry
+            # Prefer PIL since Nerfstudio datasets already depend on it.
+            from PIL import Image
+            im = Image.open(str(img_path)).convert("RGB")
+            # to torch (H, W, C) float32 [0,1]
+            im_t = torch.from_numpy(np.asarray(im)).float() / 255.0  # (H, W, 3)
+            # convert to CHW for the function, but it supports HWC too; both are fine
+            # im_t = im_t.permute(2, 0, 1)  # (3, H, W)
+
+            cmap = compute_image_complexity_map(im_t)  # returns (H, W), float32 [0,1]
+
+            # Save
+            if out_path.suffix == ".npy":
+                np.save(out_path, cmap.cpu().numpy())
+            elif out_path.suffix == ".pt":
+                torch.save(cmap.cpu(), out_path)
+            else:
+                raise ValueError(f"Unsupported map file extension: {out_path.suffix}")
+
+        print(f"[KraquasplatDatamanager] Complexity maps ready in: {out_dir}")
+
+    # ----------- RUNTIME ATTACHMENT HELPERS -----------
 
     def _load_precomputed_map(self, split: Literal["train", "eval"], idx: int) -> Optional[torch.Tensor]:
         """Load precomputed map for image idx or return None if missing."""
@@ -81,7 +176,6 @@ class KraquasplatDatamanager(FullImageDatamanager):
             t = torch.load(path, map_location="cpu")
         else:
             raise ValueError(f"Unsupported map file extension: {path.suffix}")
-        # Keep on CPU for now; we’ll move/convert later in _postprocess
         return t
 
     def _postprocess_map_to_match_image(self, cmap: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
@@ -172,7 +266,7 @@ class KraquasplatDatamanager(FullImageDatamanager):
         return self._attach_precomputed_map("eval", camera, data)
 
     # Disk mode: run in the worker so the map is attached even when streaming from disk.
-    # We only *load* precomputed maps (no compute-on-the-fly).
+    # We only *load* precomputed maps (no compute-on-the-fly) here.
     def custom_image_processor(self, camera: Cameras, data: Dict) -> Tuple[Cameras, Dict]:
         if not self.config.use_complexity_maps or self.config.cache_images != "disk":
             return camera, data

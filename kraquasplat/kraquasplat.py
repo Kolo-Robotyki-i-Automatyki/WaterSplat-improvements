@@ -119,7 +119,7 @@ class KraquasplatModelConfig(ModelConfig):
     densify_size_thresh: float = 0.001
     """below this size, gaussians are *duplicated*, otherwise split"""
     n_split_samples: int = 2
-    """number of samples to split gaussians into"""
+    """number of samples to split gaussians into (Old - now we do separate splits for high/low complexity regions)"""
     sh_degree_interval: int = 1000
     """every n intervals turn on another sh degree"""
     clip_thresh: float = 0.01
@@ -347,6 +347,11 @@ class KraquasplatModel(Model):
             for p in ["means", "scales", "quats", "features_dc", "features_rest", "opacities"]:
                 dict[f"gauss_params.{p}"] = dict[p]
         newp = dict["gauss_params.means"].shape[0]
+        self.register_buffer(
+            "is_high_complexity",
+            torch.ones(newp, dtype=torch.bool, device=self.device)
+        )  
+
         for name, param in self.gauss_params.items():
             old_shape = param.shape
             new_shape = (newp,) + old_shape[1:]
@@ -536,6 +541,8 @@ class KraquasplatModel(Model):
                 add_high = split_params_high["scales"].shape[0]
                 add_low  = split_params_low["scales"].shape[0]
                 add_dup  = dup_params["scales"].shape[0]
+                num_new  = add_high + add_low + add_dup
+
                 self.max_2Dsize = torch.cat(
                     [
                         self.max_2Dsize,
@@ -559,15 +566,10 @@ class KraquasplatModel(Model):
                     self.dup_in_all_optim(optimizers, dup_idcs, 1)
 
                 # ---- cull parents that were split (both high and low) ----
-                total_split_children = add_high + add_low
                 splits_mask = torch.cat(
                     (
-                        splits,
-                        torch.zeros(
-                            total_split_children + dups.sum(),
-                            device=self.device,
-                            dtype=torch.bool,
-                        ),
+                        splits,                              # length: old N
+                        torch.zeros(num_new, device=self.device, dtype=torch.bool),  # tail for the new children+dups
                     )
                 )
                 deleted_mask = self.cull_gaussians(splits_mask)
@@ -799,9 +801,9 @@ class KraquasplatModel(Model):
 
         # Medium
         # Encode directions
-        y = torch.linspace(0., H, H, device=self.device)
-        x = torch.linspace(0., W, W, device=self.device)
-        yy, xx = torch.meshgrid(y, x)
+        y = torch.arange(H, device=self.device, dtype=torch.float32)
+        x = torch.arange(W, device=self.device, dtype=torch.float32)
+        yy, xx = torch.meshgrid(y, x, indexing="ij")
         yy = (yy - cy) / camera.fy.item()
         xx = (xx - cx) / camera.fx.item()
         directions = torch.stack([xx, yy, torch.ones_like(xx)], dim=-1)
@@ -1026,8 +1028,8 @@ class KraquasplatModel(Model):
 
         # xys: pixel-space coords per gaussian, shape (N, 2), convention [x, y] in pixels
         # (Ensure x,y are in image pixel space consistent with the render size used for gt_img/complexity_map.)
-        x = xys[:, 0]
-        y = xys[:, 1]
+        x = self.xys[:, 0]
+        y = self.xys[:, 1]
 
         inside = (x >= 0) & (x < W) & (y >= 0) & (y < H)
 
@@ -1042,12 +1044,10 @@ class KraquasplatModel(Model):
 
         # store/update the buffer; keep it 1D
         if not hasattr(self, "is_high_complexity") or self.is_high_complexity.numel() != is_high.numel():
-            # (re)register if count changed
-            if hasattr(self, "is_high_complexity"):
-                self.is_high_complexity = is_high.to(device=self.device)  # rebind
-            else:
-                self.register_buffer("is_high_complexity", is_high.to(device=self.device))
+            # size changed → replace while keeping it a registered buffer
+            self.register_buffer("is_high_complexity", is_high.to(device=self.device))
         else:
+            # same size → in-place update
             self.is_high_complexity.copy_(is_high)
 
 
