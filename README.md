@@ -95,6 +95,11 @@ ns-train water-splatting --vis viewer+wandb colmap --downscale-factor 1 --colmap
 ```
 Please note that: The training and testing splits reported in our paper are different from the default splits in nerfstudio, and are consistent with the splits used in the SeaThru-NeRF paper.
 
+For evaluation using Improvement 3.1 use (the last parameter corresponds to the path for caching of complexity_maps -- largely  irrelevant, but must be set to something).
+```bash
+ns-train kraquasplat-big --vis viewer --data ~/processed_data/Curasao/ --output-dir ~/outputs/ --pipeline.datamanager.complexity_map_path ~/.cache/kraquasplat-maps
+```
+
 ## Evaluation
 
 ```bash

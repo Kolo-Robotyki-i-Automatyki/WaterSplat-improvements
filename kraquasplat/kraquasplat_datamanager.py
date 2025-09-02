@@ -10,7 +10,7 @@ import torch.nn.functional as F
 
 from nerfstudio.data.datamanagers.full_images_datamanager import (
     FullImageDatamanager,
-    FullImageDataManagerConfig,
+    FullImageDatamanagerConfig,
 )
 from nerfstudio.configs.dataparser_configs import AnnotatedDataParserUnion
 from nerfstudio.data.dataparsers.nerfstudio_dataparser import NerfstudioDataParserConfig
@@ -25,12 +25,12 @@ def _split_dirname(split: Literal["train", "eval"]) -> str:
 
 
 @dataclass
-class KraquasplatDatamanagerConfig(FullImageDataManagerConfig):
+class KraquasplatDatamanagerConfig(FullImageDatamanagerConfig):
     _target: Type = field(default_factory=lambda: KraquasplatDatamanager)
     dataparser: AnnotatedDataParserUnion = field(default_factory=NerfstudioDataParserConfig)
 
     # Precomputed maps (expected layout: <root>/<split>/<index>.<ext>)
-    complexity_map_path: Optional[Path] = None
+    complexity_map_path: Optional[Path] = None #"complexity_maps"
     complexity_map_ext: str = ".npy"  # ".npy" or ".pt"
     use_complexity_maps: bool = True
 
@@ -233,13 +233,11 @@ class KraquasplatDatamanager(FullImageDatamanager):
         idx = self._extract_image_index(camera, data)
         if idx is None:
             return camera, data
-
         # Use cache for non-disk modes
         cache = self._map_cache_train if split == "train" else self._map_cache_eval
         if idx in cache:
             data["complexity_map"] = cache[idx]
             return camera, data
-
         img = data.get("image", None)
         if img is None:
             return camera, data

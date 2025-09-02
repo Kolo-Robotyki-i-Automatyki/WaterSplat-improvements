@@ -170,7 +170,7 @@ class KraquasplatModelConfig(ModelConfig):
     """Densification parameter for the detail-poor region of an image"""
     d_low: float = 1.0
     """threshold for the detail-rich region of an image"""
-    complexity_threshold: float = 0.5
+    complexity_threshold: float = 0.1
 
 
 class KraquasplatModel(Model):
@@ -1020,8 +1020,18 @@ class KraquasplatModel(Model):
         
         def _hw(t): 
             return (t.shape[-2], t.shape[-1]) if t.dim() >= 2 else (None, None)
-
-        (Hc, Wc), (Hg, Wg) = _hw(complexity_map), _hw(gt_img)
+        d = self._get_downscale_factor()
+        # print(complexity_map.shape)
+        if d > 1:
+            H, W = map(int, complexity_map.shape)
+            newH, newW = max(1, H // d), max(1, W // d)
+            complexity_map = torch.nn.functional.interpolate(
+                complexity_map[None, None].float(),  # (1,1,H,W)
+                size=(newH, newW),
+                mode="bilinear", align_corners=False
+            ).squeeze(0).squeeze(0).to(dtype=complexity_map.dtype)
+        # print(complexity_map.shape)
+        (Hc, Wc), (Hg, Wg) = _hw(complexity_map), (gt_img.shape[0], gt_img.shape[1])
         assert (Hc, Wc) == (Hg, Wg), f"Complexity map {Hc,Wc} vs gt_img {Hg,Wg} mismatch"
 
         H, W = complexity_map.shape[-2], complexity_map.shape[-1]
