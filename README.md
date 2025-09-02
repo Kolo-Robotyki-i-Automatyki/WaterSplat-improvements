@@ -68,6 +68,7 @@ git clone git@github.com:water-splatting/water-splatting.git
 cd water-splatting
 git submodule init
 git submodule update --recursive
+#export NERFSTUDIO_METHOD_CONFIGS="kraquasplat=kraquasplat.kraquasplat_config:kraquasplat_method"
 pip install --no-use-pep517 -e .
 ```
 
