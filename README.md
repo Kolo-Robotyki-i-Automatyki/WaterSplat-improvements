@@ -50,7 +50,7 @@ python -m pip install --upgrade pip
 
 ```bash
 # Install PyTorch
-pip uninstall torch torchvision functorch tinycudann
+pip uninstall torch torchvision functorch tinycudann nerfstudio
 pip install torch==2.1.2+cu118 torchvision==0.16.2+cu118 --extra-index-url https://download.pytorch.org/whl/cu118
 
 # Install cuda-toolkit with conda
