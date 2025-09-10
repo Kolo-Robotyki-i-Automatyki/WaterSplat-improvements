@@ -166,11 +166,13 @@ class KraquasplatModelConfig(ModelConfig):
     """Type of MLP to use for medium MLP."""
 
     """Densification parameter for the detail-rich region of an image"""
-    d_high: float = 3.0 
+    d_high: float = 4.0 
     """Densification parameter for the detail-poor region of an image"""
-    d_low: float = 1.0
+    d_low: float = 2.0
     """threshold for the detail-rich region of an image"""
-    complexity_threshold: float = 0.1
+    complexity_threshold: float = 0.5
+    """Whether we do use mul"""
+    uses_mul: bool = True
 
 
 class KraquasplatModel(Model):
@@ -498,9 +500,11 @@ class KraquasplatModel(Model):
                 # ---- split decision (same as before) ----
                 sizes = self.scales.exp().amax(dim=-1)  # (N,)
                 mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
-                splits = sizes > (self.config.densify_size_thresh * mult)
-                if self.step < self.config.stop_screen_size_at:
-                    splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
+                if self.uses_mul:
+                    splits = sizes > (self.config.densify_size_thresh / mult * 2) # experiment 1.1 - originally mult = 2, hence we divide by 2
+                else:
+                    splits = sizes > (self.config.densify_size_thresh) # experiment 1.1 - originally mult = 2, hence we divide by 2
+                splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
                 splits &= high_grads
 
                 # ---- per-region split counts ----
@@ -521,7 +525,11 @@ class KraquasplatModel(Model):
                 # ---- duplicates (unchanged logic, but fix the variable name) ----
                 sizes = self.scales.exp().amax(dim=-1)
                 mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
-                dups = sizes <= (self.config.densify_size_thresh * mult)
+                if self.uses_mul:
+                    dups = sizes <= (self.config.densify_size_thresh * mult / 2) # experiment 1.1
+                else:
+                    dups = sizes <= (self.config.densify_size_thresh) # experiment 1.1
+                # dups = sizes <= (self.config.densify_size_thresh)
                 dups &= high_grads
                 dup_params = self.dup_gaussians(dups)
 
