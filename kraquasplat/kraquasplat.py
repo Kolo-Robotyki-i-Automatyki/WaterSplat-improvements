@@ -138,6 +138,8 @@ class KraquasplatModelConfig(ModelConfig):
     "Size of the cube to initialize random gaussians within"
     ssim_lambda: float = 0.2
     """weight of ssim loss"""
+    lpips_lambda: float = 0.05
+    """weight of lpips loss"""
     main_loss: Literal["l1", "reg_l1", "reg_l2"] = "reg_l1"
     """main loss to use"""
     ssim_loss: Literal["reg_ssim", "ssim"] = "reg_ssim"
@@ -973,22 +975,22 @@ class KraquasplatModel(Model):
             gt_img = gt_img * mask
             pred_img = pred_img * mask
 
-        if self.config.main_loss == "l1":
-            recon_loss = torch.abs(gt_img - pred_img).mean()
-        elif self.config.main_loss == "reg_l1":
-            recon_loss = torch.abs((gt_img - pred_img) / (pred_img.detach() + 1e-3)).mean()
-        else:
-            recon_loss = (((pred_img - gt_img) / (pred_img.detach() + 1e-3)) ** 2).mean()
+        recon_loss = torch.abs((gt_img - pred_img) / (pred_img.detach() + 1e-3)).mean()
+        simloss = 1 - self.ssim((gt_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...], (pred_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...])
         
-        if self.config.ssim_loss != "ssim":
-            simloss = 1 - self.ssim((gt_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...], (pred_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...])
-        else:
-            simloss = 1 - self.ssim(gt_img.permute(2, 0, 1)[None, ...], pred_img.permute(2, 0, 1)[None, ...])
+        main_loss = (1 - self.config.ssim_lambda) * recon_loss + self.config.ssim_lambda * simloss
+
+        if self.step >= self.config.warmup_length:
+            gt_img_clamped = torch.clamp(gt_img, 0.0, 1.0)
+            pred_img_clamped = torch.clamp(pred_img, 0.0, 1.0)
+            lpips_loss = self.lpips(gt_img_clamped.permute(2, 0, 1)[None, ...], pred_img_clamped.permute(2, 0, 1)[None, ...]).mean()
+            main_loss = main_loss + self.config.lpips_lambda * lpips_loss
+
 
         return {
-            "main_loss": (1 - self.config.ssim_lambda) * recon_loss + self.config.ssim_lambda * simloss,
+            "main_loss": main_loss,
         }
-
+    
     @torch.no_grad()
     def get_outputs_for_camera(self, camera: Cameras, obb_box: Optional[OrientedBox] = None) -> Dict[str, torch.Tensor]:
         """Takes in a camera, generates the raybundle, and computes the output of the model.
