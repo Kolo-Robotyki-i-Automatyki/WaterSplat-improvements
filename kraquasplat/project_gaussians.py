@@ -24,6 +24,13 @@ def project_gaussians(
     img_width: int,
     block_width: int,
     clip_thresh: float = 0.01,
+    # --- NEW: depth-adaptive scaling (optional) ---
+    depth_adaptive: bool = True,
+    s_min: float = 0.5,
+    s_max: float = 1.5,
+    dmax_mode: str = "max",            # "max" | "percentile" | "fixed"
+    dmax_percentile: float = 99.0,     # used when dmax_mode == "percentile"
+    dmax_fixed: Optional[float] = None # used when dmax_mode == "fixed"
 ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
     """This function projects 3D gaussians to 2D using the EWA splatting method for gaussian splatting.
 
@@ -57,6 +64,43 @@ def project_gaussians(
         - **cov3d** (Tensor): 3D covariances.
     """
     assert block_width > 1 and block_width <= 16, "block_width must be between 2 and 16"
+
+    # --- Depth-adaptive scaling (per-gauss, per-view) ---
+    # Implementacja S(x,y) ~= S_i = 0.5 + z_i / Dmax, gdzie z_i to głębokość środka splata.
+    if depth_adaptive:
+        # x_cam = R @ x_world + t
+        R = viewmat[:3, :3]
+        t = viewmat[:3, 3]
+        # means3d: [N,3]  ->  means_cam: [N,3]
+        means_cam = means3d @ R.T + t
+        z = means_cam[..., 2]
+        # zapewnij dodatnie i stabilne z (spójnie z clip_thresh)
+        z = torch.clamp(z, min=clip_thresh)
+
+        if dmax_mode == "fixed":
+            if dmax_fixed is None or dmax_fixed <= 0:
+                raise ValueError("dmax_fixed must be > 0 when dmax_mode=='fixed'")
+            dmax = torch.as_tensor(dmax_fixed, dtype=z.dtype, device=z.device)
+        elif dmax_mode == "percentile":
+            q = float(dmax_percentile)
+            if not (0.0 < q <= 100.0):
+                raise ValueError("dmax_percentile must be in (0, 100].")
+            # torch.quantile jest stabilne i szybkie; fallback można dodać w razie potrzeby
+            dmax = torch.quantile(z, q / 100.0)
+        else:  # "max"
+            dmax = torch.max(z)
+
+        dmax = torch.clamp(dmax, min=1e-6)
+
+        # S in [s_min, s_max]
+        S = 0.5 + z / dmax
+        if s_min is not None or s_max is not None:
+            S = torch.clamp(S, min=s_min, max=s_max)
+
+        # rozciągnij do [N,3] i przeskaluj bazowe promienie
+        scales = scales * S.unsqueeze(-1)    
+
+
     return _ProjectGaussians.apply(
         means3d.contiguous(),
         scales.contiguous(),
