@@ -50,7 +50,7 @@ python -m pip install --upgrade pip
 
 ```bash
 # Install PyTorch
-pip uninstall torch torchvision functorch tinycudann
+pip uninstall torch torchvision functorch tinycudann nerfstudio
 pip install torch==2.1.2+cu118 torchvision==0.16.2+cu118 --extra-index-url https://download.pytorch.org/whl/cu118
 
 # Install cuda-toolkit with conda
@@ -68,6 +68,7 @@ git clone git@github.com:water-splatting/water-splatting.git
 cd water-splatting
 git submodule init
 git submodule update --recursive
+#export NERFSTUDIO_METHOD_CONFIGS="kraquasplat=kraquasplat.kraquasplat_config:kraquasplat_method"
 pip install --no-use-pep517 -e .
 ```
 
@@ -93,6 +94,11 @@ cd /your_path_to_repo/water-splatting
 ns-train water-splatting --vis viewer+wandb colmap --downscale-factor 1 --colmap-path sparse/0 --data /your_path_to_dataset/SeathruNeRF_dataset/IUI3-RedSea --images-path Images_wb
 ```
 Please note that: The training and testing splits reported in our paper are different from the default splits in nerfstudio, and are consistent with the splits used in the SeaThru-NeRF paper.
+
+For evaluation using Improvement 3.1 use (the last parameter corresponds to the path for caching of complexity_maps -- largely  irrelevant, but must be set to something).
+```bash
+ns-train kraquasplat-big --vis viewer --data ~/processed_data/Curasao/ --output-dir ~/outputs/ --pipeline.datamanager.complexity_map_path ~/.cache/kraquasplat-maps
+```
 
 ## Evaluation
 

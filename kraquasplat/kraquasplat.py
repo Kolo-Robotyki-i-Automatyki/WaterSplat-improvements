@@ -119,7 +119,7 @@ class KraquasplatModelConfig(ModelConfig):
     densify_size_thresh: float = 0.001
     """below this size, gaussians are *duplicated*, otherwise split"""
     n_split_samples: int = 2
-    """number of samples to split gaussians into"""
+    """number of samples to split gaussians into (Old - now we do separate splits for high/low complexity regions)"""
     sh_degree_interval: int = 1000
     """every n intervals turn on another sh degree"""
     clip_thresh: float = 0.01
@@ -166,6 +166,15 @@ class KraquasplatModelConfig(ModelConfig):
     """Bias for medium density (sigma_bs and sigma_attn)."""
     mlp_type: Literal["tcnn", "torch"] = "tcnn"
     """Type of MLP to use for medium MLP."""
+
+    """Densification parameter for the detail-rich region of an image"""
+    d_high: float = 4.0 
+    """Densification parameter for the detail-poor region of an image"""
+    d_low: float = 2.0
+    """threshold for the detail-rich region of an image"""
+    complexity_threshold: float = 0.5
+    """Whether we do use mul"""
+    uses_mul: bool = True
 
 
 class KraquasplatModel(Model):
@@ -259,6 +268,11 @@ class KraquasplatModel(Model):
                 "opacities": opacities,
             }
         )
+        
+        self.register_buffer(
+            "is_high_complexity",
+            torch.ones(self.num_points, dtype=torch.bool, device=opacities.device)
+        )
 
         # metrics
         from torchmetrics.image import PeakSignalNoiseRatio
@@ -337,6 +351,11 @@ class KraquasplatModel(Model):
             for p in ["means", "scales", "quats", "features_dc", "features_rest", "opacities"]:
                 dict[f"gauss_params.{p}"] = dict[p]
         newp = dict["gauss_params.means"].shape[0]
+        self.register_buffer(
+            "is_high_complexity",
+            torch.ones(newp, dtype=torch.bool, device=self.device)
+        )  
+
         for name, param in self.gauss_params.items():
             old_shape = param.shape
             new_shape = (newp,) + old_shape[1:]
@@ -475,58 +494,96 @@ class KraquasplatModel(Model):
                 and (self.step % reset_interval > self.num_train_data + self.config.refine_every)
             )
             if do_densification:
-                # then we densify
                 assert self.xys_grad_norm is not None and self.vis_counts is not None and self.max_2Dsize is not None
                 avg_grad_norm = (self.xys_grad_norm / self.vis_counts) * 0.5 * max(self.last_size[0], self.last_size[1])
 
                 high_grads = (avg_grad_norm > self.config.densify_grad_thresh).squeeze()
 
-                splits = (self.scales.exp().max(dim=-1).values > self.config.densify_size_thresh).squeeze()
-                if self.step < self.config.stop_screen_size_at:
-                    splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
+                # ---- split decision (same as before) ----
+                sizes = self.scales.exp().amax(dim=-1)  # (N,)
+                mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
+                if self.uses_mul:
+                    splits = sizes > (self.config.densify_size_thresh / mult * 2) # experiment 1.1 - originally mult = 2, hence we divide by 2
+                else:
+                    splits = sizes > (self.config.densify_size_thresh) # experiment 1.1 - originally mult = 2, hence we divide by 2
+                splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
                 splits &= high_grads
 
-                nsamps = self.config.n_split_samples
-                split_params = self.split_gaussians(splits, nsamps)
+                # ---- per-region split counts ----
+                dH = int(self.config.d_high)
+                dL = int(self.config.d_low)
+                high_split_mask = splits & self.is_high_complexity
+                low_split_mask  = splits & (~self.is_high_complexity)
 
-                dups = (self.scales.exp().max(dim=-1).values <= self.config.densify_size_thresh).squeeze()
+                # Guard: if either dH or dL <= 0, skip that path
+                split_params_high = {k: v.new_zeros((0,) + v.shape[1:]) for k, v in self.gauss_params.items()}
+                split_params_low  = {k: v.new_zeros((0,) + v.shape[1:]) for k, v in self.gauss_params.items()}
+
+                if dH > 0 and high_split_mask.any():
+                    split_params_high = self.split_gaussians(high_split_mask, dH)
+                if dL > 0 and low_split_mask.any():
+                    split_params_low = self.split_gaussians(low_split_mask, dL)
+
+                # ---- duplicates (unchanged logic, but fix the variable name) ----
+                sizes = self.scales.exp().amax(dim=-1)
+                mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
+                if self.uses_mul:
+                    dups = sizes <= (self.config.densify_size_thresh * mult / 2) # experiment 1.1
+                else:
+                    dups = sizes <= (self.config.densify_size_thresh) # experiment 1.1
+                # dups = sizes <= (self.config.densify_size_thresh)
                 dups &= high_grads
-
                 dup_params = self.dup_gaussians(dups)
+
+                # ---- append new params ----
                 for name, param in self.gauss_params.items():
                     self.gauss_params[name] = torch.nn.Parameter(
-                        torch.cat([param.detach(), split_params[name], dup_params[name]], dim=0)
+                        torch.cat([param.detach(), split_params_high[name], split_params_low[name], dup_params[name]], dim=0)
                     )
 
-                # append zeros to the max_2Dsize tensor
+                # ---- append complexity flags (inherit from parents) ----
+                child_flags_high = self.is_high_complexity[high_split_mask].repeat_interleave(max(dH, 0))
+                child_flags_low  = self.is_high_complexity[low_split_mask].repeat_interleave(max(dL, 0))
+                dup_flags        = self.is_high_complexity[dups]
+                self.is_high_complexity = torch.cat([self.is_high_complexity, child_flags_high, child_flags_low, dup_flags], dim=0)
+
+                # ---- update screen-size tracker ----
+                add_high = split_params_high["scales"].shape[0]
+                add_low  = split_params_low["scales"].shape[0]
+                add_dup  = dup_params["scales"].shape[0]
+                num_new  = add_high + add_low + add_dup
+
                 self.max_2Dsize = torch.cat(
                     [
                         self.max_2Dsize,
-                        torch.zeros_like(split_params["scales"][:, 0]),
-                        torch.zeros_like(dup_params["scales"][:, 0]),
+                        torch.zeros(add_high, device=self.device, dtype=self.max_2Dsize.dtype),
+                        torch.zeros(add_low,  device=self.device, dtype=self.max_2Dsize.dtype),
+                        torch.zeros(add_dup,  device=self.device, dtype=self.max_2Dsize.dtype),
                     ],
                     dim=0,
                 )
 
-                split_idcs = torch.where(splits)[0]
-                self.dup_in_all_optim(optimizers, split_idcs, nsamps)
+                # ---- optimizer state duplication per region ----
+                if high_split_mask.any() and dH > 0:
+                    split_idcs_high = torch.where(high_split_mask)[0]
+                    self.dup_in_all_optim(optimizers, split_idcs_high, dH)
+                if low_split_mask.any() and dL > 0:
+                    split_idcs_low = torch.where(low_split_mask)[0]
+                    self.dup_in_all_optim(optimizers, split_idcs_low, dL)
 
-                dup_idcs = torch.where(dups)[0]
-                self.dup_in_all_optim(optimizers, dup_idcs, 1)
+                if dups.any():
+                    dup_idcs = torch.where(dups)[0]
+                    self.dup_in_all_optim(optimizers, dup_idcs, 1)
 
-                # if self.step < self.config.stop_screen_size_at:
-                # After a guassian is split into two new gaussians, the original one should also be pruned.
+                # ---- cull parents that were split (both high and low) ----
                 splits_mask = torch.cat(
                     (
-                        splits,
-                        torch.zeros(
-                            nsamps * splits.sum() + dups.sum(),
-                            device=self.device,
-                            dtype=torch.bool,
-                        ),
+                        splits,                              # length: old N
+                        torch.zeros(num_new, device=self.device, dtype=torch.bool),  # tail for the new children+dups
                     )
-                )                
+                )
                 deleted_mask = self.cull_gaussians(splits_mask)
+
             elif self.step >= self.config.stop_split_at and self.config.continue_cull_post_densification:
                 deleted_mask = self.cull_gaussians()
             else:
@@ -592,6 +649,8 @@ class KraquasplatModel(Model):
             toobigs_count = torch.sum(toobigs).item()
         for name, param in self.gauss_params.items():
             self.gauss_params[name] = torch.nn.Parameter(param[~culls])
+        
+        self.is_high_complexity = self.is_high_complexity[~culls]
 
         CONSOLE.log(
             f"Culled {n_bef - self.num_points} gaussians "
@@ -752,9 +811,9 @@ class KraquasplatModel(Model):
 
         # Medium
         # Encode directions
-        y = torch.linspace(0., H, H, device=self.device)
-        x = torch.linspace(0., W, W, device=self.device)
-        yy, xx = torch.meshgrid(y, x)
+        y = torch.arange(H, device=self.device, dtype=torch.float32)
+        x = torch.arange(W, device=self.device, dtype=torch.float32)
+        yy, xx = torch.meshgrid(y, x, indexing="ij")
         yy = (yy - cy) / camera.fy.item()
         xx = (xx - cx) / camera.fx.item()
         directions = torch.stack([xx, yy, torch.ones_like(xx)], dim=-1)
@@ -964,6 +1023,54 @@ class KraquasplatModel(Model):
         """
         gt_img = self.composite_with_background(self.get_gt_img(batch["image"]), outputs["background"])
         pred_img = outputs["pred_image"]
+        
+        # Marking the high-complexity regions        
+        # batch bits
+        complexity_map = batch["complexity_map"]  # (H, W), float
+        
+        def _hw(t): 
+            return (t.shape[-2], t.shape[-1]) if t.dim() >= 2 else (None, None)
+        d = self._get_downscale_factor()
+        # print(complexity_map.shape)
+        if d > 1:
+            H, W = map(int, complexity_map.shape)
+            newH, newW = max(1, H // d), max(1, W // d)
+            complexity_map = torch.nn.functional.interpolate(
+                complexity_map[None, None].float(),  # (1,1,H,W)
+                size=(newH, newW),
+                mode="bilinear", align_corners=False
+            ).squeeze(0).squeeze(0).to(dtype=complexity_map.dtype)
+        # print(complexity_map.shape)
+        (Hc, Wc), (Hg, Wg) = _hw(complexity_map), (gt_img.shape[0], gt_img.shape[1])
+        assert (Hc, Wc) == (Hg, Wg), f"Complexity map {Hc,Wc} vs gt_img {Hg,Wg} mismatch"
+
+        H, W = complexity_map.shape[-2], complexity_map.shape[-1]
+
+        # xys: pixel-space coords per gaussian, shape (N, 2), convention [x, y] in pixels
+        # (Ensure x,y are in image pixel space consistent with the render size used for gt_img/complexity_map.)
+        x = self.xys[:, 0]
+        y = self.xys[:, 1]
+
+        inside = (x >= 0) & (x < W) & (y >= 0) & (y < H)
+
+        # integer sample positions
+        ix = x.round().long().clamp(0, W - 1)
+        iy = y.round().long().clamp(0, H - 1)
+
+        vals = torch.zeros_like(x, dtype=complexity_map.dtype)
+        vals[inside] = complexity_map[iy[inside], ix[inside]]
+
+        is_high = vals > self.config.complexity_threshold
+
+        # store/update the buffer; keep it 1D
+        if not hasattr(self, "is_high_complexity") or self.is_high_complexity.numel() != is_high.numel():
+            # size changed → replace while keeping it a registered buffer
+            self.register_buffer("is_high_complexity", is_high.to(device=self.device))
+        else:
+            # same size → in-place update
+            self.is_high_complexity.copy_(is_high)
+
+
 
         # Set masked part of both ground-truth and rendered image to black.
         # This is a little bit sketchy for the SSIM loss.
