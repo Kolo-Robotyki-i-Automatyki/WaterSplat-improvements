@@ -95,10 +95,17 @@ ns-train water-splatting --vis viewer+wandb colmap --downscale-factor 1 --colmap
 ```
 Please note that: The training and testing splits reported in our paper are different from the default splits in nerfstudio, and are consistent with the splits used in the SeaThru-NeRF paper.
 
-For evaluation using Improvement 3.1 use (the last parameter corresponds to the path for caching of complexity_maps -- largely  irrelevant, but must be set to something).
+For evaluation using all the improvements use (the last parameter corresponds to the path for caching of complexity_maps -- largely  irrelevant, but must be set to something).
 ```bash
 ns-train kraquasplat-big --vis viewer --data ~/processed_data/Curasao/ --output-dir ~/outputs/ --pipeline.datamanager.complexity_map_path ~/.cache/kraquasplat-maps
 ```
+
+If you want to evaluate using only specific improvements, use for example (note -- for Improvement 3.1 both flags should be set to the same bool; all four flags are by default set to True)
+```
+ns-train kraquasplat-big --vis viewer --data ~/processed_data/Curasao/ --output-dir ~/outputs/ --pipeline.datamanager.complexity_map_path ~/.cache/kraquasplat-maps
+--pipelane.datamanager.use_uses_imprv_3_1 False --pipelane.model.uses_imprv_3_1 False --pipelane.model.uses_imprv_3_2 False --pipelane.model.uses_imprv_3_3 False
+```
+In similar manner you can set in console parameters, which are specified in DatamanagerConfig or ModelConfig.
 
 ## Evaluation
 

@@ -32,7 +32,7 @@ class KraquasplatDatamanagerConfig(FullImageDatamanagerConfig):
     # Precomputed maps (expected layout: <root>/<split>/<index>.<ext>)
     complexity_map_path: Optional[Path] = None #"complexity_maps"
     complexity_map_ext: str = ".npy"  # ".npy" or ".pt"
-    use_complexity_maps: bool = True
+    uses_imprv_3_1: bool = True
 
     # Compute/cache policy
     compute_if_missing: bool = True     # auto-compute before training if files are missing
@@ -40,6 +40,8 @@ class KraquasplatDatamanagerConfig(FullImageDatamanagerConfig):
 
     # dtype/precision once attached to the batch
     map_dtype: Literal["float32", "float16"] = "float32"
+
+
 
 
 class KraquasplatDatamanager(FullImageDatamanager):
@@ -69,7 +71,7 @@ class KraquasplatDatamanager(FullImageDatamanager):
 
         # ---- PRECOMPUTE STEP ----
         if (
-            self.config.use_complexity_maps
+            self.config.uses_imprv_3_1
             and self.config.complexity_map_path is not None
             and self.config.compute_if_missing
         ):
@@ -227,7 +229,7 @@ class KraquasplatDatamanager(FullImageDatamanager):
         self, split: Literal["train", "eval"], camera: Cameras, data: Dict
     ) -> Tuple[Cameras, Dict]:
         """Attach precomputed map to 'data' as data['complexity_map'] if available."""
-        if not self.config.use_complexity_maps:
+        if not self.config.uses_imprv_3_1:
             return camera, data
 
         idx = self._extract_image_index(camera, data)
@@ -259,14 +261,16 @@ class KraquasplatDatamanager(FullImageDatamanager):
         camera, data = super().next_train(step)
         return self._attach_precomputed_map("train", camera, data)
 
+
     def next_eval(self, step: int) -> Tuple[Cameras, Dict]:
         camera, data = super().next_eval(step)
         return self._attach_precomputed_map("eval", camera, data)
 
+
     # Disk mode: run in the worker so the map is attached even when streaming from disk.
     # We only *load* precomputed maps (no compute-on-the-fly) here.
     def custom_image_processor(self, camera: Cameras, data: Dict) -> Tuple[Cameras, Dict]:
-        if not self.config.use_complexity_maps or self.config.cache_images != "disk":
+        if not self.config.uses_imprv_3_1 or self.config.cache_images != "disk":
             return camera, data
 
         idx = self._extract_image_index(camera, data)
