@@ -618,7 +618,7 @@ class KraquasplatModel(Model):
                     # ---- split decision (same as before) ----
                     sizes = self.scales.exp().amax(dim=-1)  # (N,)
                     mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
-                    if self.uses_mul:
+                    if self.config.uses_mul:
                         splits = sizes > (self.config.densify_size_thresh / mult * 2) # experiment 1.1 - originally mult = 2, hence we divide by 2
                     else:
                         splits = sizes > (self.config.densify_size_thresh) # experiment 1.1 - originally mult = 2, hence we divide by 2
@@ -643,7 +643,7 @@ class KraquasplatModel(Model):
                     # ---- duplicates (unchanged logic, but fix the variable name) ----
                     sizes = self.scales.exp().amax(dim=-1)
                     mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
-                    if self.uses_mul:
+                    if self.config.uses_mul:
                         dups = sizes <= (self.config.densify_size_thresh * mult / 2) # experiment 1.1
                     else:
                         dups = sizes <= (self.config.densify_size_thresh) # experiment 1.1
