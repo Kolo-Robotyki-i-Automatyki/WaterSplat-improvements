@@ -179,6 +179,16 @@ class KraquasplatModelConfig(ModelConfig):
 
     uses_imprv_3_1: bool = True
     """Whether we do use Improvement 3.1"""
+    imprv_3_1_v2: bool = False
+    """Fixed variant of 3.1 (needs uses_imprv_3_1). Per-view complexity hits are accumulated over all views
+    since the last refinement instead of using only the last view; per-image quantile threshold instead of
+    0.5 of the min-max normalised Sobel map; split and duplicate masks are disjoint; child scale shrinks with
+    the number of children; screen-size splitting is gated by stop_screen_size_at like the baseline."""
+    complexity_quantile: float = 0.8
+    """(3.1 v2) a pixel counts as complex if its map value is above this per-image quantile"""
+    complexity_vote: float = 0.5
+    """(3.1 v2) a gaussian is high-complexity if it lands on complex pixels in at least this fraction of
+    the views it was visible in since the last refinement"""
 
     uses_imprv_3_2: bool = True
     """Whether we do use Improvement 3.2"""
@@ -205,6 +215,8 @@ class KraquasplatModel(Model):
         super().__init__(*args, **kwargs)
 
     def populate_modules(self):
+        if self.config.imprv_3_1_v2 and not self.config.uses_imprv_3_1:
+            raise ValueError("--pipeline.model.imprv-3-1-v2 True requires --pipeline.model.uses-imprv-3-1 True")
         # initialize the medium MLP
         self.direction_encoding = SHEncoding(levels=4, implementation="tcnn")
         self.colour_activation = nn.Sigmoid()
@@ -632,6 +644,20 @@ class KraquasplatModel(Model):
 
                     high_grads = (avg_grad_norm > self.config.densify_grad_thresh).squeeze()
 
+                    v2 = self.config.imprv_3_1_v2
+                    hits = getattr(self, "cplx_hits", None)
+                    if v2 and (hits is None or hits.numel() != self.num_points):
+                        CONSOLE.print("[bold yellow]3.1 v2: no complexity votes for the current gaussians, "
+                                      "treating all as low-complexity")
+                        self.is_high_complexity = torch.zeros(self.num_points, dtype=torch.bool, device=self.device)
+                    elif v2:
+                        views = self.cplx_views
+                        self.is_high_complexity = (views > 0) & (hits / views.clamp(min=1) >= self.config.complexity_vote)
+                        CONSOLE.log(
+                            f"3.1 v2: {self.is_high_complexity.float().mean().item():.3f} of gaussians high-complexity, "
+                            f"{(high_grads & self.is_high_complexity).sum().item()} of them with high grads"
+                        )
+
                     # ---- split decision (same as before) ----
                     sizes = self.scales.exp().amax(dim=-1)  # (N,)
                     mult = torch.where(self.is_high_complexity, self.config.d_high, self.config.d_low)
@@ -639,7 +665,8 @@ class KraquasplatModel(Model):
                         splits = sizes > (self.config.densify_size_thresh / mult * 2) # experiment 1.1 - originally mult = 2, hence we divide by 2
                     else:
                         splits = sizes > (self.config.densify_size_thresh) # experiment 1.1 - originally mult = 2, hence we divide by 2
-                    splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
+                    if not v2 or self.step < self.config.stop_screen_size_at:
+                        splits |= (self.max_2Dsize > self.config.split_screen_size).squeeze()
                     splits &= high_grads
 
                     # ---- per-region split counts ----
@@ -652,10 +679,12 @@ class KraquasplatModel(Model):
                     split_params_high = {k: v.new_zeros((0,) + v.shape[1:]) for k, v in self.gauss_params.items()}
                     split_params_low  = {k: v.new_zeros((0,) + v.shape[1:]) for k, v in self.gauss_params.items()}
 
+                    # v2: shrink children more when there are more of them (1.6 is the 3DGS value for 2 children)
+                    fac = (lambda n: 1.6 * (n / 2.0) ** (1.0 / 3.0)) if v2 else (lambda n: 1.6)
                     if dH > 0 and high_split_mask.any():
-                        split_params_high = self.split_gaussians(high_split_mask, dH)
+                        split_params_high = self.split_gaussians(high_split_mask, dH, size_fac=fac(dH))
                     if dL > 0 and low_split_mask.any():
-                        split_params_low = self.split_gaussians(low_split_mask, dL)
+                        split_params_low = self.split_gaussians(low_split_mask, dL, size_fac=fac(dL))
 
                     # ---- duplicates (unchanged logic, but fix the variable name) ----
                     sizes = self.scales.exp().amax(dim=-1)
@@ -666,6 +695,8 @@ class KraquasplatModel(Model):
                         dups = sizes <= (self.config.densify_size_thresh) # experiment 1.1
                     # dups = sizes <= (self.config.densify_size_thresh)
                     dups &= high_grads
+                    if v2:
+                        dups &= ~splits  # with uses_mul the high-complexity ranges overlap: never split AND duplicate
                     dup_params = self.dup_gaussians(dups)
 
                     # ---- append new params ----
@@ -675,8 +706,12 @@ class KraquasplatModel(Model):
                         )
 
                     # ---- append complexity flags (inherit from parents) ----
-                    child_flags_high = self.is_high_complexity[high_split_mask].repeat_interleave(max(dH, 0))
-                    child_flags_low  = self.is_high_complexity[low_split_mask].repeat_interleave(max(dL, 0))
+                    if v2:  # same tiled order as split_gaussians (.repeat(samps, 1))
+                        child_flags_high = self.is_high_complexity[high_split_mask].repeat(max(dH, 0))
+                        child_flags_low  = self.is_high_complexity[low_split_mask].repeat(max(dL, 0))
+                    else:
+                        child_flags_high = self.is_high_complexity[high_split_mask].repeat_interleave(max(dH, 0))
+                        child_flags_low  = self.is_high_complexity[low_split_mask].repeat_interleave(max(dL, 0))
                     dup_flags        = self.is_high_complexity[dups]
                     self.is_high_complexity = torch.cat([self.is_high_complexity, child_flags_high, child_flags_low, dup_flags], dim=0)
 
@@ -754,6 +789,8 @@ class KraquasplatModel(Model):
                 self.vis_counts = None
                 self.depths_accum = None
                 self.max_2Dsize = None
+                self.cplx_hits = None
+                self.cplx_views = None
 
     def cull_gaussians(self, extra_cull_mask: Optional[torch.Tensor] = None):
         """
@@ -793,7 +830,7 @@ class KraquasplatModel(Model):
 
         return culls
 
-    def split_gaussians(self, split_mask, samps):
+    def split_gaussians(self, split_mask, samps, size_fac: float = 1.6):
         """
         This function splits gaussians that are too large
         """
@@ -813,7 +850,6 @@ class KraquasplatModel(Model):
         # step 3, sample new opacities
         new_opacities = self.opacities[split_mask].repeat(samps, 1)
         # step 4, sample new scales
-        size_fac = 1.6
         new_scales = torch.log(torch.exp(self.scales[split_mask]) / size_fac).repeat(samps, 1)
         self.scales[split_mask] = torch.log(torch.exp(self.scales[split_mask]) / size_fac)
         # step 5, sample new quats
@@ -1198,8 +1234,21 @@ class KraquasplatModel(Model):
 
             is_high = vals > self.config.complexity_threshold
 
+            if self.config.imprv_3_1_v2:
+                # accumulate over all training views since the last refinement (flags are set in refinement_after)
+                if self.training and self.step < self.config.stop_split_at:  # votes are only read while densifying
+                    flat = complexity_map.flatten().float()
+                    thr = torch.quantile(flat[:: max(1, flat.numel() // 200_000)], self.config.complexity_quantile)
+                    vis = inside & (self.radii.flatten() > 0)
+                    hit = (vals.float() > thr) & vis
+                    hits = getattr(self, "cplx_hits", None)
+                    if hits is None or hits.numel() != hit.numel():
+                        self.cplx_hits = torch.zeros(hit.numel(), device=self.device)
+                        self.cplx_views = torch.zeros(hit.numel(), device=self.device)
+                    self.cplx_hits += hit.float()
+                    self.cplx_views += vis.float()
             # store/update the buffer; keep it 1D
-            if not hasattr(self, "is_high_complexity") or self.is_high_complexity.numel() != is_high.numel():
+            elif not hasattr(self, "is_high_complexity") or self.is_high_complexity.numel() != is_high.numel():
                 # size changed → replace while keeping it a registered buffer
                 self.register_buffer("is_high_complexity", is_high.to(device=self.device))
             else:
