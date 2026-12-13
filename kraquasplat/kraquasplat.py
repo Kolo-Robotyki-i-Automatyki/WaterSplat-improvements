@@ -192,6 +192,14 @@ class KraquasplatModelConfig(ModelConfig):
 
     uses_imprv_3_2: bool = True
     """Whether we do use Improvement 3.2"""
+    imprv_3_2_v2: bool = False
+    """Fixed variant of 3.2 (needs uses_imprv_3_2): one scene-wide Dmax (median over the first
+    dmax_calib_steps training views of the dmax_percentile depth quantile) instead of the per-view maximum,
+    and the scale factor is detached so the image loss does not move means to change their size."""
+    dmax_percentile: float = 99.0
+    """(3.2 v2) per-view depth percentile used to calibrate Dmax"""
+    dmax_calib_steps: int = 100
+    """(3.2 v2) number of training views used to calibrate Dmax before it is frozen"""
 
     uses_imprv_3_3: bool = True
     """Whether we do use Improvement 3.3"""
@@ -215,8 +223,10 @@ class KraquasplatModel(Model):
         super().__init__(*args, **kwargs)
 
     def populate_modules(self):
-        if self.config.imprv_3_1_v2 and not self.config.uses_imprv_3_1:
-            raise ValueError("--pipeline.model.imprv-3-1-v2 True requires --pipeline.model.uses-imprv-3-1 True")
+        for v2, base, n in [(self.config.imprv_3_1_v2, self.config.uses_imprv_3_1, "1"),
+                            (self.config.imprv_3_2_v2, self.config.uses_imprv_3_2, "2")]:
+            if v2 and not base:
+                raise ValueError(f"--pipeline.model.imprv-3-{n}-v2 True requires --pipeline.model.uses-imprv-3-{n} True")
         # initialize the medium MLP
         self.direction_encoding = SHEncoding(levels=4, implementation="tcnn")
         self.colour_activation = nn.Sigmoid()
@@ -303,6 +313,13 @@ class KraquasplatModel(Model):
         self.psnr = PeakSignalNoiseRatio(data_range=1.0)
         self.ssim = SSIM(data_range=1.0, size_average=True, channel=3)
         self.lpips = LearnedPerceptualImagePatchSimilarity(normalize=True)
+        if self.config.uses_imprv_3_2 and self.config.imprv_3_2_v2:
+            if not (0.0 < self.config.dmax_percentile <= 100.0) or self.config.dmax_calib_steps < 1:
+                raise ValueError("dmax_percentile must be in (0, 100] and dmax_calib_steps >= 1")
+            # scene-wide Dmax, 0 = not calibrated yet; saved in checkpoints so eval uses the training value
+            self.register_buffer("dmax_scene", torch.zeros(()))
+            self._dmax_samples: List[float] = []
+            self._dmax_frozen: Optional[float] = None
         self.step = 0
 
         self.crop_box: Optional[OrientedBox] = None
@@ -384,6 +401,8 @@ class KraquasplatModel(Model):
             new_shape = (newp,) + old_shape[1:]
             self.gauss_params[name] = torch.nn.Parameter(torch.zeros(new_shape, device=self.device))
         super().load_state_dict(dict, **kwargs)
+        if hasattr(self, "dmax_scene") and float(self.dmax_scene) > 0:  # 3.2 v2: use the trained scene Dmax
+            self._dmax_frozen = float(self.dmax_scene)
 
     def k_nearest_sklearn(self, x: torch.Tensor, k: int):
         """
@@ -501,6 +520,32 @@ class KraquasplatModel(Model):
     def set_background(self, background_color: torch.Tensor):
         assert background_color.shape == (3,)
         self.background_color = background_color
+
+    @torch.no_grad()
+    def _scene_dmax_kwargs(self, means: torch.Tensor, viewmat34: torch.Tensor) -> Dict:
+        """(3.2 v2) Dmax for project_gaussians: one value for the whole scene.
+        During the first dmax_calib_steps training views the dmax_percentile depth quantile of each view is
+        collected; the median is then frozen in the dmax_scene buffer (saved with the checkpoint) and cached
+        as a Python float so frozen steps need no GPU->CPU sync."""
+        if self._dmax_frozen is not None:  # set after calibration, or in load_state_dict from the checkpoint
+            return dict(dmax_mode="fixed", dmax_fixed=self._dmax_frozen)
+        if not self.training and self._dmax_samples:  # stopped before calibration finished: use what training used
+            return dict(dmax_mode="fixed", dmax_fixed=float(np.median(self._dmax_samples)))
+        z = (means @ viewmat34[:3, :3].T + viewmat34[:3, 3])[:, 2]
+        z = z[z > self.config.clip_thresh]
+        if z.numel() == 0:
+            return dict(dmax_mode="max")
+        zq = float(torch.quantile(z[:: max(1, z.numel() // 200_000)], self.config.dmax_percentile / 100.0))
+        if not self.training:
+            return dict(dmax_mode="fixed", dmax_fixed=zq)
+        self._dmax_samples.append(zq)
+        med = float(np.median(self._dmax_samples))
+        self.dmax_scene.fill_(med)  # keep the checkpoint value in sync even before calibration finishes
+        if len(self._dmax_samples) >= self.config.dmax_calib_steps:
+            self._dmax_frozen = med
+            CONSOLE.log(f"3.2 v2: scene Dmax frozen at {med:.3f} (per-view p{self.config.dmax_percentile:g} range "
+                        f"{min(self._dmax_samples):.3f}-{max(self._dmax_samples):.3f})")
+        return dict(dmax_mode="fixed", dmax_fixed=med)
 
     def _warn_if_densification_disabled(self, reset_interval: int) -> None:
         """Densification only runs when step % reset_interval > num_train_data + refine_every.
@@ -1053,6 +1098,10 @@ class KraquasplatModel(Model):
         colors_crop = torch.cat((features_dc_crop[:, None, :], features_rest_crop), dim=1)
         BLOCK_WIDTH = 16  # this controls the tile size of rasterization, 16 is a good default
 
+        pg_extra = {}
+        if self.config.uses_imprv_3_2 and self.config.imprv_3_2_v2:
+            pg_extra = dict(detach_scale=True, **self._scene_dmax_kwargs(means_crop, viewmat.squeeze()[:3, :]))
+
         self.xys, depths, self.radii, conics, comp, num_tiles_hit, cov3d = project_gaussians(  # type: ignore
             means_crop,
             torch.exp(scales_crop),
@@ -1068,6 +1117,7 @@ class KraquasplatModel(Model):
             BLOCK_WIDTH,
             clip_thresh=self.config.clip_thresh,
             depth_adaptive = self.config.uses_imprv_3_2,
+            **pg_extra,
         )  # type: ignore
 
         self.depths = depths.detach()

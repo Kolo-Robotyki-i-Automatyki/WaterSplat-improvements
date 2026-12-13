@@ -30,7 +30,8 @@ def project_gaussians(
     s_max: float = 1.5,
     dmax_mode: str = "max",            # "max" | "percentile" | "fixed"
     dmax_percentile: float = 99.0,     # used when dmax_mode == "percentile"
-    dmax_fixed: Optional[float] = None # used when dmax_mode == "fixed"
+    dmax_fixed: Optional[float] = None, # used when dmax_mode == "fixed"
+    detach_scale: bool = False,         # (3.2 v2) no gradient from the scale factor into means / Dmax
 ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
     """This function projects 3D gaussians to 2D using the EWA splatting method for gaussian splatting.
 
@@ -96,6 +97,8 @@ def project_gaussians(
         S = 0.5 + z / dmax
         if s_min is not None or s_max is not None:
             S = torch.clamp(S, min=s_min, max=s_max)
+        if detach_scale:
+            S = S.detach()
 
         # rozciągnij do [N,3] i przeskaluj bazowe promienie
         scales = scales * S.unsqueeze(-1)    
