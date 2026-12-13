@@ -490,6 +490,21 @@ class KraquasplatModel(Model):
         assert background_color.shape == (3,)
         self.background_color = background_color
 
+    def _warn_if_densification_disabled(self, reset_interval: int) -> None:
+        """Densification only runs when step % reset_interval > num_train_data + refine_every.
+        With many training images (e.g. frames from video) this can never be true and the model
+        silently keeps the SfM point count. Warn once so reset_alpha_every can be raised."""
+        if getattr(self, "_densify_warned", False):
+            return
+        self._densify_warned = True
+        last_refine = reset_interval - self.config.refine_every
+        if self.num_train_data + self.config.refine_every >= last_refine:
+            CONSOLE.print(
+                f"[bold red]WARNING: densification is disabled: {self.num_train_data} train images + refine_every "
+                f"{self.config.refine_every} >= reset interval {reset_interval} - refine_every. "
+                f"Raise --pipeline.model.reset-alpha-every (e.g. 30) or use fewer images."
+            )
+
     def refinement_after(self, optimizers: Optimizers, step):
         if self.config.uses_imprv_3_1 == False:
             assert step == self.step
@@ -501,6 +516,7 @@ class KraquasplatModel(Model):
                 # then cull
                 # only split/cull if we've seen every image since opacity reset
                 reset_interval = self.config.reset_alpha_every * self.config.refine_every
+                self._warn_if_densification_disabled(reset_interval)
                 do_densification = (
                     self.step < self.config.stop_split_at
                     and (self.step % reset_interval > self.num_train_data + self.config.refine_every)
@@ -605,6 +621,7 @@ class KraquasplatModel(Model):
                 # then cull
                 # only split/cull if we've seen every image since opacity reset
                 reset_interval = self.config.reset_alpha_every * self.config.refine_every
+                self._warn_if_densification_disabled(reset_interval)
                 do_densification = (
                     self.step < self.config.stop_split_at
                     and (self.step % reset_interval > self.num_train_data + self.config.refine_every)
