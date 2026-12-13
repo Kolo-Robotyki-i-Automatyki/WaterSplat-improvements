@@ -203,6 +203,12 @@ class KraquasplatModelConfig(ModelConfig):
 
     uses_imprv_3_3: bool = True
     """Whether we do use Improvement 3.3"""
+    imprv_3_3_v2: bool = False
+    """Fixed variant of 3.3 (needs uses_imprv_3_3): the LPIPS loss uses its own network (lpips_loss_net,
+    VGG by default) so it is not the AlexNet LPIPS reported as metric, and 3.3 no longer overrides
+    main_loss / ssim_loss (it only adds the LPIPS term)."""
+    lpips_loss_net: Literal["vgg", "alex", "squeeze"] = "vgg"
+    """(3.3 v2) backbone of the LPIPS loss"""
 
 
 class KraquasplatModel(Model):
@@ -224,7 +230,8 @@ class KraquasplatModel(Model):
 
     def populate_modules(self):
         for v2, base, n in [(self.config.imprv_3_1_v2, self.config.uses_imprv_3_1, "1"),
-                            (self.config.imprv_3_2_v2, self.config.uses_imprv_3_2, "2")]:
+                            (self.config.imprv_3_2_v2, self.config.uses_imprv_3_2, "2"),
+                            (self.config.imprv_3_3_v2, self.config.uses_imprv_3_3, "3")]:
             if v2 and not base:
                 raise ValueError(f"--pipeline.model.imprv-3-{n}-v2 True requires --pipeline.model.uses-imprv-3-{n} True")
         # initialize the medium MLP
@@ -313,6 +320,12 @@ class KraquasplatModel(Model):
         self.psnr = PeakSignalNoiseRatio(data_range=1.0)
         self.ssim = SSIM(data_range=1.0, size_average=True, channel=3)
         self.lpips = LearnedPerceptualImagePatchSimilarity(normalize=True)
+        if self.config.uses_imprv_3_3 and self.config.imprv_3_3_v2:
+            # separate network for the loss: different backbone than the reported metric, no metric state.
+            # Kept outside the module tree (plain list) so its frozen weights are not saved in every checkpoint.
+            self._lpips_loss_net = [
+                LearnedPerceptualImagePatchSimilarity(net_type=self.config.lpips_loss_net, normalize=True).net.eval()
+            ]
         if self.config.uses_imprv_3_2 and self.config.imprv_3_2_v2:
             if not (0.0 < self.config.dmax_percentile <= 100.0) or self.config.dmax_calib_steps < 1:
                 raise ValueError("dmax_percentile must be in (0, 100] and dmax_calib_steps >= 1")
@@ -1318,7 +1331,8 @@ class KraquasplatModel(Model):
             pred_img = pred_img * mask
 
 
-        if self.config.uses_imprv_3_3:
+        legacy_3_3 = self.config.uses_imprv_3_3 and not self.config.imprv_3_3_v2  # v1 forces reg_l1 / reg_ssim
+        if legacy_3_3:
             recon_loss = torch.abs((gt_img - pred_img) / (pred_img.detach() + 1e-3)).mean()
         else:
             if self.config.main_loss == "l1":
@@ -1328,7 +1342,7 @@ class KraquasplatModel(Model):
             else:
                 recon_loss = (((pred_img - gt_img) / (pred_img.detach() + 1e-3)) ** 2).mean()
         
-        if self.config.uses_imprv_3_3:
+        if legacy_3_3:
             simloss = 1 - self.ssim((gt_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...], (pred_img / (pred_img.detach() + 1e-3)).permute(2, 0, 1)[None, ...])
         else:
             if self.config.ssim_loss != "ssim":
@@ -1342,7 +1356,14 @@ class KraquasplatModel(Model):
         if self.config.uses_imprv_3_3 and self.step >= self.config.warmup_length:
             gt_img_clamped = torch.clamp(gt_img, 0.0, 1.0)
             pred_img_clamped = torch.clamp(pred_img, 0.0, 1.0)
-            lpips_loss = self.lpips(gt_img_clamped.permute(2, 0, 1)[None, ...], pred_img_clamped.permute(2, 0, 1)[None, ...]).mean()
+            a, b = gt_img_clamped.permute(2, 0, 1)[None, ...], pred_img_clamped.permute(2, 0, 1)[None, ...]
+            if self.config.imprv_3_3_v2:  # call the network directly: no metric state, no input-range syncs
+                net = self._lpips_loss_net[0]
+                if next(net.parameters()).device != a.device:
+                    net.to(a.device)
+                lpips_loss = net(a, b, normalize=True).mean()
+            else:  # same network and value as self.lpips(a, b), without growing the metric's all_scores list
+                lpips_loss = self.lpips.net(a, b, normalize=True).mean()
             main_loss = main_loss + self.config.lpips_lambda * lpips_loss
 
 
